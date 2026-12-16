@@ -556,8 +556,9 @@ function saldos(p) {
   const t = totales(p), ap = p.estado === 'aprobada';
   const cobrado = suma(p.cobros), pagado = suma(p.pagos);
   return {
-    propuesto: t.total, aprobado: ap ? t.total : 0, solFactura: p.solFactura ? t.total : 0, facturado: p.factura ? t.total : 0, solicitado: p.solPago ? t.costo : 0,
-    cobrado, pagado, porCobrar: ap ? r2(t.total - cobrado) : 0, porPagar: ap ? r2(t.costo - pagado) : 0
+    propuesto: t.total, aprobado: ap ? t.total : 0, solFactura: p.solFactura ? t.total : 0, facturado: p.factura ? p.factura.monto ?? t.total : 0, solicitado: p.solPago ? t.costo : 0,
+    cobrado, pagado, porCobrar: ap ? Math.max(0, r2(t.total - cobrado)) : 0, porPagar: ap ? Math.max(0, r2(t.costo - pagado)) : 0,
+    favorCliente: Math.max(0, r2(cobrado - t.total)), favorProv: Math.max(0, r2(pagado - t.costo))
   };
 }
 /* Entrega: el plazo corre en días hábiles (lunes a viernes) desde que el cliente termina de pagar */
@@ -821,7 +822,7 @@ function bajar(nombre, blob) { const a = document.createElement('a'); a.href = U
 function pdf(tipo, p) {
   try {
     const [f, pre] = { propuesta: [pdfPropuesta, 'Propuesta_' + folioRev(p)], pago: [pdfPago, 'Solicitud_de_Pago_' + folioPago(p)], factura: [pdfFactura, 'Solicitud_de_Factura_' + folioFactura(p)] }[tipo];
-    bajar(nombreArchivo(pre, p), f(p).output('blob')); return true;
+    bajar(nombreArchivo(pre, p), f(p).output('blob')); const t = totales(p); if (tipo === 'pago') p.solPago.monto = t.costo; if (tipo === 'factura') p.solFactura.monto = t.total; if (tipo !== 'propuesta') guardar(); return true;
   } catch (e) { console.error(e); toast('No se pudo crear el PDF: ' + e.message); return false; }
 }
 /* Diálogo: devuelve los campos del formulario, o null si se cancela */
@@ -860,7 +861,7 @@ const vInicio = () => `<div class="ini"><h1>Carga tus datos para empezar</h1><p 
 
 function vNueva() {
   const b = B(), ed = b.editando && prop(b.editando);
-  return `<div class="cab"><div><h1>${ed ? 'Editar ' + esc(ed.folio) : 'Nueva propuesta'}</h1>${ed ? '<p>Al generar se crea una nueva revisión con el mismo folio.</p>' : ''}</div><button class="btn" data-act="limpiar">${ed ? 'Salir sin cambios' : 'Vaciar'}</button></div>
+  return `<div class="cab"><div><h1>${ed ? 'Editar ' + esc(ed.folio) : 'Nueva propuesta'}</h1>${ed ? '<p>Es la misma propuesta: al guardar conserva el folio y se marca como nueva revisión.</p>' : ''}</div><button class="btn" data-act="limpiar">${ed ? 'Salir sin cambios' : 'Vaciar'}</button></div>
 <div class="armar"><div class="izq">
 <section class="caja"><div class="fila" style="justify-content:space-between;margin-bottom:6px"><h2>Cliente</h2><button class="lnk" data-act="cliente">Agregar cliente nuevo</button></div>
 <select data-b="cliente" aria-label="Cliente"><option value="">Selecciona un cliente</option>${[...S.clientes].sort((a, c) => a.empresa.localeCompare(c.empresa)).map(c => `<option value="${esc(c.id)}" ${c.id === b.clienteId ? 'selected' : ''}>${esc(c.empresa)}${c.solicitante ? ' · ' + esc(c.solicitante) : ''}</option>`).join('')}</select>
@@ -873,7 +874,7 @@ ${b.lineas.length ? `<div class="tw"><table class="l"><thead><tr><th>Producto</t
 <div class="ajustes"><div class="aj"><h2>Aumentar precios</h2><div class="fila"><input id="pct" inputmode="decimal" value="${b.pct || ''}" placeholder="0" aria-label="Porcentaje de aumento"><span>%</span><button class="btn pri" data-act="pct">Aplicar</button></div>
 <label class="nota" style="display:block"><input type="checkbox" data-b="pctEsp" ${b.pctEsp ? 'checked' : ''}> Aumentar también precios especiales</label>${b.pct ? `<p class="nota"><b>+${b.pct}% aplicado.</b> <button class="lnk" data-act="pct0">Quitar</button></p>` : ''}</div>
 <div class="aj"><h2>Administración de folios</h2><div class="fila"><select data-b="adminTipo" aria-label="Tipo de costo por administración">${[['', 'Sin costo'], ['monto', 'Monto fijo'], ['pct', '% del subtotal'], ['folio', 'Monto por folio']].map(o => `<option value="${o[0]}" ${b.admin.tipo === o[0] ? 'selected' : ''}>${o[1]}</option>`).join('')}</select><input inputmode="decimal" data-b="adminValor" value="${b.admin.valor || ''}" placeholder="0.00" aria-label="Valor del costo por administración" ${b.admin.tipo ? '' : 'disabled'}></div><p class="nota">Sale en la propuesta y la factura, no en la solicitud de pago.</p></div></div>
-<div id="tot"></div><div class="acc"><button class="btn ok" data-act="generar">${ed ? 'Generar nueva revisión' : 'Generar propuesta'}</button></div></section></div>`;
+<div id="tot"></div><div class="acc"><button class="btn ok" data-act="generar">${ed ? 'Guardar cambios' : 'Generar propuesta'}</button></div></section></div>`;
 }
 function precioVisto(p) { const c = cli(B().clienteId); return recalcularLinea({ pid: p.id, costo: p.costo }, c, B().pct, B().pctEsp); }
 function pintarRes() {
@@ -898,7 +899,7 @@ const prov = e => (e?.beneficiario || 'proveedor').replace(/\s+(de servicios|s\.
 /* Estado de pago: pagado, parcial o pendiente */
 function pago(p, k) {
   const s = saldos(p), hecho = k === 'cobros' ? s.cobrado : s.pagado, falta = k === 'cobros' ? s.porCobrar : s.porPagar;
-  return falta <= 0 ? { k: 'entregada', t: 'Pagado', ok: 1 } : hecho > 0 ? { k: 'porVencer', t: 'Parcial, faltan ' + money(falta) } : { k: 'espera', t: 'Pendiente' };
+  return falta <= 0 ? { k: 'entregada', t: 'Pagado' + ((k === 'cobros' ? s.favorCliente : s.favorProv) > 0 ? `, ${money(k === 'cobros' ? s.favorCliente : s.favorProv)} a favor` : ''), ok: 1 } : hecho > 0 ? { k: 'porVencer', t: 'Parcial, faltan ' + money(falta) } : { k: 'espera', t: 'Pendiente' };
 }
 const pill = (p, k) => { const e = pago(p, k); return `<span class="ent ${e.k}">${e.ok ? '✓ ' : ''}${e.t}</span>`; };
 const btPago = (p, k, t) => p.estado !== 'aprobada' ? '—' : k === 'pagos' && !p.solPago ? '<span class="ent espera">Falta la solicitud</span>' : pago(p, k).ok ? pill(p, k) : `${pago(p, k).k === 'porVencer' ? pill(p, k) + '<br>' : ''}<button class="btn mini" data-act="mov" data-k="${k}" data-id="${esc(p.id)}">${t}</button>`;
@@ -910,18 +911,19 @@ function vPropuestas() {
 function listaProp() {
   const t = norm(F.q), L = ordenadas().filter(p => (!F.estado || p.estado === F.estado) && (!F.entrega || entregaDe(p).k === F.entrega) && (!t || norm([p.folio, p.cliente.empresa, p.cliente.solicitante, p.factura?.numero, ...p.lineas.map(l => l.nombre)].join(' ')).includes(t)));
   if (!L.length) return `<div class="caja vacio">${S.propuestas.length ? 'Ninguna propuesta coincide con el filtro.' : 'Aún no has generado propuestas.'}</div>`;
-  return `<div class="caja tab"><div class="tw"><table class="lista hist"><thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Estado</th><th>Solicitudes</th><th>Pago del cliente</th><th>Pago a ${esc(prov(S.config))}</th><th>Entrega de folios</th><th class="n">Total con IVA</th><th></th></tr></thead><tbody>${L.map(p => `<tr><td><b>${esc(folioRev(p))}</b></td><td>${fCorta(p.fecha)}</td><td class="nom">${esc(p.cliente.empresa)}</td><td>${est(p.estado)}</td><td>${docs(p)}</td><td>${btPago(p, 'cobros', 'Ya pagó')}</td><td>${btPago(p, 'pagos', 'Ya se pagó')}</td><td>${ent(p)}</td><td class="n">${money(totales(p).total)}</td><td class="n"><button class="btn mini" data-act="abrir" data-id="${esc(p.id)}">Abrir</button> <button class="btn mini peli" data-act="eliminar" data-id="${esc(p.id)}" aria-label="Eliminar ${esc(folioRev(p))}">Eliminar</button></td></tr>`).join('')}</tbody></table></div></div>`;
+  return `<div class="caja tab"><div class="tw"><table class="lista hist"><thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Estado</th><th>Solicitudes</th><th>Pago del cliente</th><th>Pago a ${esc(prov(S.config))}</th><th>Entrega de folios</th><th class="n">Total con IVA</th><th></th></tr></thead><tbody>${L.map(p => `<tr><td><b>${esc(folioRev(p))}</b></td><td>${fCorta(p.fecha)}</td><td class="nom">${esc(p.cliente.empresa)}</td><td>${est(p.estado)}</td><td>${docs(p)}</td><td>${btPago(p, 'cobros', 'Ya pagó')}</td><td>${btPago(p, 'pagos', 'Ya se pagó')}</td><td>${ent(p)}</td><td class="n">${money(totales(p).total)}</td><td class="n"><button class="btn mini" data-act="abrir" data-id="${esc(p.id)}">Abrir</button> <button class="btn mini" data-act="editar" data-id="${esc(p.id)}" aria-label="Editar ${esc(folioRev(p))}">Editar</button> <button class="btn mini peli" data-act="eliminar" data-id="${esc(p.id)}" aria-label="Eliminar ${esc(folioRev(p))}">Eliminar</button></td></tr>`).join('')}</tbody></table></div></div>`;
 }
-function movs(p, k) { return p[k].length ? `<table class="mov">${p[k].map(m => `<tr><td>${fCorta(m.fecha)}</td><td>${esc(m.ref)}</td><td class="n">${money(m.monto)}</td><td class="n"><button class="x" data-act="quitarMov" data-k="${k}" data-m="${esc(m.id)}" data-id="${esc(p.id)}" aria-label="Eliminar movimiento de ${money(m.monto)}">×</button></td></tr>`).join('')}</table>` : ''; }
+function movs(p, k) { return p[k].length ? `<table class="mov">${p[k].map(m => `<tr><td>${fCorta(m.fecha)}</td><td>${esc(m.ref)}</td><td class="n">${money(m.monto)}</td><td class="n" style="white-space:nowrap"><button class="lnk" data-act="mov" data-k="${k}" data-m="${esc(m.id)}" data-id="${esc(p.id)}" aria-label="Editar pago de ${money(m.monto)}">Editar</button> <button class="x" data-act="quitarMov" data-k="${k}" data-m="${esc(m.id)}" data-id="${esc(p.id)}" aria-label="Eliminar movimiento de ${money(m.monto)}">×</button></td></tr>`).join('')}</table>` : ''; }
+const cambio = (sol, n) => sol?.monto != null && cents(sol.monto) !== cents(n) ? `<p class="avi">La propuesta cambió: el último PDF decía ${money(sol.monto)}. Descárgalo y envíalo otra vez.</p>` : '';
 function vDetalle(p) {
-  const t = totales(p), s = saldos(p), ap = p.estado === 'aprobada', id = `data-id="${esc(p.id)}"`, libre = !p.solPago && !p.solFactura && !p.cobros.length && !p.pagos.length && !p.entrega, en = entregaDe(p);
+  const t = totales(p), s = saldos(p), ap = p.estado === 'aprobada', id = `data-id="${esc(p.id)}"`, en = entregaDe(p);
   const bt = (a, tx, c = '') => `<button class="btn mini ${c}" data-act="${a}" ${id}>${tx}</button>`;
   return `<button class="lnk" data-act="cerrar">← Propuestas</button><div class="cab" style="margin-top:8px"><div><h1>${esc(folioRev(p))} · ${esc(p.cliente.empresa)}</h1><p>${esc(p.cliente.solicitante)} · ${fLarga(p.fecha)}</p></div>${est(p.estado)}</div>
 <div class="det"><div class="pasos">
-<section class="caja paso si"><h2>1. Propuesta</h2><p class="nota">${money(t.total)} con IVA</p><div class="fila">${bt('pdfProp', 'Descargar PDF', 'pri')}${p.estado !== 'aprobada' ? bt('editar', 'Editar') : ''}${bt('duplicar', 'Duplicar')}${bt('eliminar', 'Eliminar', 'peli')}</div></section>
-<section class="caja paso ${ap ? 'si' : ''}"><h2>2. Aprobación del cliente</h2><p class="nota">${ap ? 'Aprobada el ' + fLarga(p.fechaAprobacion) : p.estado === 'rechazada' ? 'El cliente la rechazó.' : 'Cuando el cliente confirme, márcala como aprobada para generar las solicitudes.'}</p><div class="fila">${p.estado === 'enviada' ? bt('aprobar', 'Cliente aprobó', 'ok') + bt('rechazar', 'Rechazada') : libre ? bt('reabrir', 'Regresar a por aprobar') : ''}</div></section>
-<section class="caja paso ${p.solPago ? 'si' : ''}"><h2>3. Solicitud de pago</h2><p class="nota">${p.solPago ? `${esc(folioPago(p))} · ${money(t.costo)} · pago el ${fCorta(p.solPago.fechaPago)}` : `A precio de costo y sin IVA: ${money(t.costo)}`}</p><div class="fila">${p.solPago ? bt('pdfPago', 'Descargar PDF', 'pri') + bt('solPago', 'Editar') + (p.pagos.length ? '' : bt('anularPago', 'Anular', 'peli')) : `<button class="btn mini ok" data-act="solPago" ${id} ${ap ? '' : 'disabled'}>Generar solicitud</button>`}</div></section>
-<section class="caja paso ${p.solFactura ? 'si' : ''}"><h2>4. Solicitud de factura</h2><p class="nota">${p.solFactura ? `${esc(folioFactura(p))} · ${money(t.total)} con IVA` : `Para administración, con los mismos importes de la propuesta: ${money(t.total)} con IVA`}</p><div class="fila">${p.solFactura ? bt('pdfFactura', 'Descargar PDF', 'pri') + (p.factura ? '' : bt('solFactura', 'Editar') + bt('anularFactura', 'Anular', 'peli')) : `<button class="btn mini ok" data-act="solFactura" ${id} ${ap ? '' : 'disabled'}>Generar solicitud</button>`}</div>${p.solFactura ? `<div class="sub"><h3>Factura emitida por administración</h3><p class="nota">${p.factura ? `<b>${esc(p.factura.numero)}</b> · ${fCorta(p.factura.fecha)} · ${money(t.total)}` : 'Cuando te entreguen la factura, registra su número. Hasta entonces no cuenta como facturado.'}</p><div class="fila">${p.factura ? bt('factura', 'Editar') + bt('quitarFactura', 'Quitar', 'peli') : bt('factura', 'Registrar factura', 'ok')}</div></div>` : ''}</section>
+<section class="caja paso si"><h2>1. Propuesta</h2><p class="nota">${money(t.total)} con IVA</p><div class="fila">${bt('pdfProp', 'Descargar PDF', 'pri')}${bt('editar', 'Editar propuesta')}${bt('duplicar', 'Duplicar')}${bt('eliminar', 'Eliminar', 'peli')}</div></section>
+<section class="caja paso ${ap ? 'si' : ''}"><h2>2. Aprobación del cliente</h2><p class="nota">${ap ? 'Aprobada el ' + fLarga(p.fechaAprobacion) : p.estado === 'rechazada' ? 'El cliente la rechazó.' : 'Cuando el cliente confirme, márcala como aprobada para generar las solicitudes.'}</p><div class="fila">${p.estado === 'enviada' ? bt('aprobar', 'Cliente aprobó', 'ok') + bt('rechazar', 'Rechazada') : bt('aprobacion', 'Editar aprobación')}</div></section>
+<section class="caja paso ${p.solPago ? 'si' : ''}"><h2>3. Solicitud de pago</h2><p class="nota">${p.solPago ? `${esc(folioPago(p))} · ${money(t.costo)} · pago el ${fCorta(p.solPago.fechaPago)}` : `A precio de costo y sin IVA: ${money(t.costo)}`}</p>${cambio(p.solPago, t.costo)}<div class="fila">${p.solPago ? bt('pdfPago', 'Descargar PDF', 'pri') + bt('solPago', 'Editar') + (p.pagos.length ? '' : bt('anularPago', 'Anular', 'peli')) : `<button class="btn mini ok" data-act="solPago" ${id} ${ap ? '' : 'disabled'}>Generar solicitud</button>`}</div></section>
+<section class="caja paso ${p.solFactura ? 'si' : ''}"><h2>4. Solicitud de factura</h2><p class="nota">${p.solFactura ? `${esc(folioFactura(p))} · ${money(t.total)} con IVA` : `Para administración, con los mismos importes de la propuesta: ${money(t.total)} con IVA`}</p>${cambio(p.solFactura, t.total)}${p.solFactura?.revisar ? '<p class="avi">Cambiaste de cliente. Revisa los datos fiscales con “Editar”.</p>' : ''}<div class="fila">${p.solFactura ? bt('pdfFactura', 'Descargar PDF', 'pri') + bt('solFactura', 'Editar') + (p.factura ? '' : bt('anularFactura', 'Anular', 'peli')) : `<button class="btn mini ok" data-act="solFactura" ${id} ${ap ? '' : 'disabled'}>Generar solicitud</button>`}</div>${p.solFactura ? `<div class="sub"><h3>Factura emitida por administración</h3><p class="nota">${p.factura ? `<b>${esc(p.factura.numero)}</b> · ${fCorta(p.factura.fecha)} · ${money(s.facturado)}` : 'Cuando te entreguen la factura, registra su número. Hasta entonces no cuenta como facturado.'}</p>${p.factura && cents(s.facturado) !== cents(t.total) ? `<p class="avi">La factura es por ${money(s.facturado)} y la propuesta ahora es de ${money(t.total)}. Pide a administración la corrección y actualiza aquí el número y el monto.</p>` : ''}<div class="fila">${p.factura ? bt('factura', 'Editar') + bt('quitarFactura', 'Quitar', 'peli') : bt('factura', 'Registrar factura', 'ok')}</div></div>` : ''}</section>
 <section class="caja paso ${p.entrega ? 'si' : ''}"><h2>5. Entrega de folios</h2><p class="nota">${p.entrega ? `Entregados el ${fCorta(p.entrega.fecha)}. ${ent(p)}${p.entrega.nota ? '<br>' + esc(p.entrega.nota) : ''}` : !ap ? 'Se registra después de la aprobación.' : en.limite ? ent(p) : `El plazo de ${Number(p.emisor.diasEntrega) || 5} días hábiles empieza cuando el cliente termina de pagar.`}</p><div class="fila">${p.entrega ? bt('entrega', 'Editar') + bt('quitarEntrega', 'Quitar', 'peli') : `<button class="btn mini ok" data-act="entrega" ${id} ${ap ? '' : 'disabled'}>Registrar entrega</button>`}</div></section>
 </div><div class="pasos"><section class="caja tab"><div class="tw"><table class="lista"><thead><tr><th>Producto</th><th class="n">Precio</th><th class="n">Cant.</th><th class="n">Total</th></tr></thead><tbody>${renglones(p).map(r => `<tr><td>${esc(r.nombre)}</td><td class="n">${money(r.precio)}</td><td class="n">${r.cantidad.toLocaleString('en-US')}</td><td class="n">${money(r.total)}</td></tr>`).join('')}</tbody></table></div><div style="padding:10px 0 14px"><table class="tot"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr><tr><td>IVA (16%)</td><td class="n">${money(t.iva)}</td></tr><tr class="g"><td>Total</td><td class="n">${money(t.total)}</td></tr></table></div></section>
 ${[['cobros', 'Pago del cliente', 'El cliente ya pagó', s.cobrado, s.porCobrar, ap, 'Primero marca la propuesta como aprobada.'], ['pagos', 'Pago a ' + esc(prov(p.emisor)), 'Ya se pagó a ' + esc(prov(p.emisor)), s.pagado, s.porPagar, ap && p.solPago, 'Primero genera la solicitud de pago (paso 3).']].map(([k, ti, b, h, f, si, por]) => `<section class="caja paso ${si && pago(p, k).ok ? 'si' : ''}"><div class="fila" style="justify-content:space-between;margin:0"><h2>${ti}</h2>${si ? pill(p, k) : ''}</div><p class="nota">${si ? `Pagado ${money(h)} · pendiente ${money(f)}` : por}</p>${movs(p, k)}${si && pago(p, k).ok ? '' : `<div class="fila"><button class="btn mini ok" data-act="mov" data-k="${k}" ${id} ${si ? '' : 'disabled'}>${b}</button></div>`}</section>`).join('')}</div></div>`;
@@ -971,6 +973,15 @@ const malRFC = r => r.trim() && !/^[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}$/i.test(r.trim(
 function abrir(id) { vista = 'propuestas'; abierto = id; pintar(); scrollTo(0, 0); }
 function usarBorrador(b) { S.borrador = b; q = ''; vista = 'nueva'; guardar(); pintar(); scrollTo(0, 0); }
 async function soltarBorrador() { return !B().lineas.length || confirmar('Hay una propuesta sin terminar', 'Si continúas se pierde lo que tenías en “Nueva propuesta”.', 'Continuar', 'pri'); }
+function avisoEdicion(b, t) {
+  const p = b.editando && prop(b.editando); if (!p || p.estado !== 'aprobada') return '';
+  const s = saldos(p), x = [];
+  if (p.solPago || p.solFactura) x.push('Las solicitudes se actualizan; tendrás que descargarlas y enviarlas otra vez.');
+  if (p.factura) x.push(`Ya hay una factura emitida (${esc(p.factura.numero)}).`);
+  if (s.cobrado > t.total) x.push(`El cliente ya pagó ${money(s.cobrado)}: quedarían ${money(s.cobrado - t.total)} a su favor.`);
+  if (p.entrega) x.push('Los folios ya se entregaron.');
+  return `<p class="avi"><b>Esta propuesta ya está aprobada y seguirá aprobada.</b> ${x.join(' ')}</p>`;
+}
 const comoBorrador = (p, ed) => ({ editando: ed ? p.id : null, clienteId: cli(p.clienteId) ? p.clienteId : '', fecha: ed ? p.fecha : hoy(), pct: p.pct, pctEsp: !!p.pctEsp, lineas: clon(p.lineas), admin: { ...p.admin } });
 const A = {
   ir(d) { vista = d.v; abierto = null; pintar(); scrollTo(0, 0); },
@@ -995,15 +1006,21 @@ const A = {
     if (b.lineas.some(l => !(l.precio > 0))) return toast('Hay un folio con precio en cero.');
     if (b.admin.tipo && !(b.admin.valor > 0)) return toast('Escribe el costo por administración o elige “Sin costo”.');
     const bajo = b.lineas.filter(l => l.precio < l.costo).length;
-    if (!await dialogo(`<h1>Confirma la propuesta</h1><p>${esc(c.empresa)}${c.solicitante ? ' · ' + esc(c.solicitante) : ''}</p><div class="tw" style="margin-top:12px"><table class="lista"><thead><tr><th>Producto</th><th class="n">Precio</th><th class="n">Cant.</th><th class="n">Total</th></tr></thead><tbody>${renglones(b).map(r => `<tr><td>${esc(r.nombre)}</td><td class="n">${money(r.precio)}</td><td class="n">${r.cantidad.toLocaleString('en-US')}</td><td class="n">${money(r.total)}</td></tr>`).join('')}</tbody></table></div><table class="tot" style="margin-top:8px"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr><tr><td>IVA (16%)</td><td class="n">${money(t.iva)}</td></tr><tr class="g"><td>Total</td><td class="n">${money(t.total)}</td></tr></table>${bajo ? `<p class="avi">${bajo === 1 ? 'Un folio tiene' : bajo + ' folios tienen'} precio menor al costo.</p>` : ''}`, { ok: 'Confirmar y descargar PDF', cancelar: 'Seguir editando' })) return;
+    if (!await dialogo(`<h1>Confirma la propuesta</h1><p>${esc(c.empresa)}${c.solicitante ? ' · ' + esc(c.solicitante) : ''}</p><div class="tw" style="margin-top:12px"><table class="lista"><thead><tr><th>Producto</th><th class="n">Precio</th><th class="n">Cant.</th><th class="n">Total</th></tr></thead><tbody>${renglones(b).map(r => `<tr><td>${esc(r.nombre)}</td><td class="n">${money(r.precio)}</td><td class="n">${r.cantidad.toLocaleString('en-US')}</td><td class="n">${money(r.total)}</td></tr>`).join('')}</tbody></table></div><table class="tot" style="margin-top:8px"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr><tr><td>IVA (16%)</td><td class="n">${money(t.iva)}</td></tr><tr class="g"><td>Total</td><td class="n">${money(t.total)}</td></tr></table>${bajo ? `<p class="avi">${bajo === 1 ? 'Un folio tiene' : bajo + ' folios tienen'} precio menor al costo.</p>` : ''}${avisoEdicion(b, t)}`, { ok: 'Confirmar y descargar PDF', cancelar: 'Seguir editando' })) return;
     const datos = { fecha: b.fecha, clienteId: c.id, cliente: { empresa: c.empresa, solicitante: c.solicitante }, emisor: clon(S.config), pct: b.pct, pctEsp: b.pctEsp, lineas: clon(b.lineas), admin: { ...b.admin }, estado: 'enviada' };
     let p = b.editando && prop(b.editando);
-    if (p) Object.assign(p, datos, { rev: p.rev + 1 });
+    if (p) {
+      const a = totales(p); // importes anteriores, para avisar qué documentos hay que reenviar
+      if (p.solPago) { p.solPago.monto ??= a.costo; if (p.solPago.proyecto === p.cliente.empresa) p.solPago.proyecto = c.empresa; }
+      if (p.solFactura) { p.solFactura.monto ??= a.total; if (p.clienteId !== c.id) { for (const k of ['razonSocial', 'rfc', 'direccion', 'telefono', 'credito']) p.solFactura[k] = c[k]; p.solFactura.revisar = true; } }
+      if (p.factura) p.factura.monto ??= a.total;
+      Object.assign(p, datos, { rev: p.rev + 1, estado: p.estado === 'aprobada' ? 'aprobada' : 'enviada' });
+    }
     else { const a = b.fecha.slice(0, 4); S.seq[a] = (S.seq[a] || 0) + 1; p = { id: uid(), folio: `PF-${a}-${String(S.seq[a]).padStart(4, '0')}`, rev: 1, creado: Date.now(), ...datos, fechaAprobacion: null, solPago: null, solFactura: null, cobros: [], pagos: [] }; S.propuestas.push(p); }
-    S.borrador = borradorNuevo(); q = ''; if (guardar()) toast(`Propuesta ${folioRev(p)} generada.`); pdf('propuesta', p); abrir(p.id);
+    S.borrador = borradorNuevo(); q = ''; if (guardar()) toast(`Propuesta ${folioRev(p)} ${p.rev > 1 ? 'actualizada' : 'generada'}.`); pdf('propuesta', p); abrir(p.id);
   },
   abrir(d) { abrir(d.id); }, cerrar() { abierto = null; pintar(); },
-  pdfProp(d) { pdf('propuesta', prop(d.id)); }, pdfPago(d) { pdf('pago', prop(d.id)); }, pdfFactura(d) { pdf('factura', prop(d.id)); },
+  pdfProp(d) { pdf('propuesta', prop(d.id)); }, pdfPago(d) { if (pdf('pago', prop(d.id))) pintar(); }, pdfFactura(d) { if (pdf('factura', prop(d.id))) pintar(); },
   async editar(d) { if (await soltarBorrador()) usarBorrador(comoBorrador(prop(d.id), true)); },
   async duplicar(d) { if (await soltarBorrador()) { const b = comoBorrador(prop(d.id)); b.lineas.forEach(l => { const x = S.productos.find(p => p.id === l.pid); if (x) l.costo = x.costo; }); usarBorrador(b); recalc(); guardar(); pintar(); toast('Copia lista, con los costos de hoy.'); } },
   async eliminar(d) {
@@ -1013,28 +1030,32 @@ const A = {
     if (!await confirmar('Última confirmación', `¿Seguro que quieres eliminar <b>${n}</b>? No se puede deshacer.`, 'Sí, eliminar definitivamente', 'rojo')) return;
     S.propuestas = S.propuestas.filter(x => x !== p); if (B().editando === p.id) S.borrador = borradorNuevo(); abierto = null; guardar(); pintar(); toast(`Propuesta ${folioRev(p)} eliminada.`);
   },
-  async aprobar(d) { const p = prop(d.id), v = await dialogo(`<h1>El cliente aprobó ${esc(p.folio)}</h1><p class="nota">Después de aprobarla ya no se pueden cambiar precios ni cantidades.</p><div class="g2">${campo('fecha', 'Fecha de aprobación', hoy(), { type: 'date' })}</div>`, { ok: 'Aprobar', valida: v => v.fecha ? '' : 'Elige la fecha.' }); if (!v) return; p.estado = 'aprobada'; p.fechaAprobacion = v.fecha; if (B().editando === p.id) S.borrador = borradorNuevo(); guardar(); pintar(); },
+  async aprobar(d) { const p = prop(d.id), v = await dialogo(`<h1>El cliente aprobó ${esc(p.folio)}</h1><p class="nota">Si después cambia algo, puedes editar la propuesta.</p><div class="g2">${campo('fecha', 'Fecha de aprobación', hoy(), { type: 'date' })}</div>`, { ok: 'Aprobar', valida: v => v.fecha ? '' : 'Elige la fecha.' }); if (!v) return; p.estado = 'aprobada'; p.fechaAprobacion = v.fecha; guardar(); pintar(); },
   rechazar(d) { prop(d.id).estado = 'rechazada'; guardar(); pintar(); },
-  reabrir(d) { const p = prop(d.id); p.estado = 'enviada'; p.fechaAprobacion = null; guardar(); pintar(); },
+  async aprobacion(d) {
+    const p = prop(d.id), hay = p.solPago || p.solFactura || p.cobros.length || p.pagos.length || p.entrega;
+    const v = await dialogo(`<h1>Aprobación de ${esc(p.folio)}</h1><div class="g2"><label class="c">Estado<select name="estado">${Object.entries(EST).map(([k, t]) => `<option value="${k}" ${p.estado === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>${campo('fecha', 'Fecha de aprobación', p.fechaAprobacion || hoy(), { type: 'date' })}</div>${hay ? '<p class="nota" style="margin-top:12px">Si deja de estar aprobada, sus solicitudes y pagos se conservan, pero ya no cuenta como pendiente de cobrar, pagar ni entregar.</p>' : ''}`, { valida: v => v.estado !== 'aprobada' ? '' : !v.fecha ? 'Elige la fecha.' : p.entrega && v.fecha > p.entrega.fecha ? 'La aprobación no puede ser posterior a la entrega.' : '' });
+    if (!v) return; p.estado = v.estado; p.fechaAprobacion = v.estado === 'aprobada' ? v.fecha : null; guardar(); pintar(); toast('Aprobación actualizada.');
+  },
   async solPago(d) {
     const p = prop(d.id), s = p.solPago || { fecha: hoy(), fechaPago: masDias(hoy(), 7), proyecto: p.cliente.empresa, orden: '', obs: '' };
     const v = await dialogo(`<h1>Solicitud de pago ${esc(folioPago(p))}</h1><p class="nota">${money(totales(p).costo)} a ${esc(S.config.beneficiario || 'proveedor')}, a costo y sin IVA.</p><div class="g2">${campo('fecha', 'Fecha de solicitud', s.fecha, { type: 'date' })}${campo('fechaPago', 'Fecha de pago', s.fechaPago, { type: 'date' })}${campo('proyecto', 'Proyecto', s.proyecto)}${campo('orden', 'Orden de compra (opcional)', s.orden)}${campo('obs', 'Observaciones', s.obs, { w: 1, area: 1 })}</div>`, { ok: 'Generar y descargar PDF', valida: v => !v.fecha || !v.fechaPago ? 'Elige las dos fechas.' : v.fechaPago < v.fecha ? 'La fecha de pago no puede ser anterior a la solicitud.' : '' });
-    if (!v) return; p.solPago = { ...v, emisor: p.solPago?.emisor || clon(S.config) }; guardar(); pdf('pago', p); pintar();
+    if (!v) return; p.solPago = { ...v, monto: p.solPago?.monto, emisor: p.solPago?.emisor || clon(S.config) }; guardar(); pdf('pago', p); pintar();
   },
   async solFactura(d) {
     const p = prop(d.id), c = cli(p.clienteId) || clienteVacio(), s = p.solFactura || { fecha: hoy(), razonSocial: c.razonSocial, rfc: c.rfc, direccion: c.direccion, telefono: c.telefono, credito: c.credito, proyecto: 'Folios Digitales', obs: '' };
     const v = await dialogo(`<h1>Solicitud de factura ${esc(folioFactura(p))}</h1><p class="nota">${money(totales(p).total)} con IVA, igual que la propuesta. Los datos fiscales se guardan en el cliente.</p><div class="g2">${campo('razonSocial', 'Razón social', s.razonSocial)}${campo('rfc', 'RFC', s.rfc)}${campo('direccion', 'Dirección fiscal', s.direccion, { w: 1 })}${campo('telefono', 'Teléfono', s.telefono)}${campo('credito', 'Línea de crédito', s.credito)}${campo('fecha', 'Fecha de solicitud', s.fecha, { type: 'date' })}${campo('proyecto', 'Proyecto', s.proyecto)}${campo('obs', 'Observaciones', s.obs, { w: 1, area: 1 })}</div>`, { ok: 'Generar y descargar PDF', valida: v => !v.razonSocial.trim() || !v.rfc.trim() ? 'Escribe la razón social y el RFC.' : malRFC(v.rfc) || (v.fecha ? '' : 'Elige la fecha.') });
     if (!v) return; for (const k in v) v[k] = v[k].trim(); v.rfc = v.rfc.toUpperCase();
-    p.solFactura = { ...v, emisor: p.solFactura?.emisor || clon(S.config) }; for (const k of ['razonSocial', 'rfc', 'direccion', 'telefono', 'credito']) c[k] = v[k];
+    p.solFactura = { ...v, monto: p.solFactura?.monto, emisor: p.solFactura?.emisor || clon(S.config) }; for (const k of ['razonSocial', 'rfc', 'direccion', 'telefono', 'credito']) c[k] = v[k];
     guardar(); pdf('factura', p); pintar();
   },
   async anularPago(d) { if (await confirmar('¿Anular la solicitud de pago?', 'Se quita del historial. Puedes generarla otra vez.', 'Anular', 'pri')) { prop(d.id).solPago = null; guardar(); pintar(); } },
   async anularFactura(d) { if (await confirmar('¿Anular la solicitud de factura?', 'Se quita del historial. Puedes generarla otra vez.', 'Anular', 'pri')) { prop(d.id).solFactura = null; guardar(); pintar(); } },
   verEntrega(d) { F = { q: '', estado: '', entrega: d.k }; vista = 'propuestas'; abierto = null; pintar(); scrollTo(0, 0); },
   async factura(d) {
-    const p = prop(d.id), f = p.factura || { numero: '', fecha: hoy() };
-    const v = await dialogo(`<h1>Factura emitida</h1><p class="nota">Por ${money(totales(p).total)} con IVA, igual que la propuesta ${esc(folioRev(p))}.</p><div class="g2">${campo('numero', 'Número de factura', f.numero)}${campo('fecha', 'Fecha de emisión', f.fecha, { type: 'date' })}</div>`, { valida: v => { const n = v.numero.trim(), x = S.propuestas.find(o => o !== p && n && norm(o.factura?.numero) === norm(n)); return !n ? 'Escribe el número de factura.' : x ? `Ese número ya está en ${x.folio}.` : !v.fecha ? 'Elige la fecha.' : v.fecha > hoy() ? 'La fecha no puede ser futura.' : ''; } });
-    if (!v) return; p.factura = { numero: v.numero.trim(), fecha: v.fecha }; guardar(); pintar();
+    const p = prop(d.id), f = p.factura || { numero: '', fecha: hoy() }, tot = totales(p).total;
+    const v = await dialogo(`<h1>Factura emitida</h1><p class="nota">La propuesta ${esc(folioRev(p))} es de ${money(tot)} con IVA.</p><div class="g2">${campo('numero', 'Número de factura', f.numero)}${campo('fecha', 'Fecha de emisión', f.fecha, { type: 'date' })}${campo('monto', 'Monto con IVA', tot.toFixed(2), { x: 'inputmode="decimal"' })}</div>`, { valida: v => { const n = v.numero.trim(), x = S.propuestas.find(o => o !== p && n && norm(o.factura?.numero) === norm(n)); return !n ? 'Escribe el número de factura.' : x ? `Ese número ya está en ${x.folio}.` : !v.fecha ? 'Elige la fecha.' : v.fecha > hoy() ? 'La fecha no puede ser futura.' : !(parseNum(v.monto) > 0) ? 'Escribe el monto.' : ''; } });
+    if (!v) return; p.factura = { numero: v.numero.trim(), fecha: v.fecha, monto: r2(parseNum(v.monto)) }; guardar(); pintar();
   },
   async quitarFactura(d) { if (await confirmar('¿Quitar la factura?', 'Deja de contar como facturado. La solicitud se conserva.', 'Quitar', 'pri')) { prop(d.id).factura = null; guardar(); pintar(); } },
   async entrega(d) {
@@ -1045,10 +1066,12 @@ const A = {
   },
   async quitarEntrega(d) { if (await confirmar('¿Quitar la entrega?', 'Los folios vuelven a quedar pendientes de entregar.', 'Quitar', 'pri')) { prop(d.id).entrega = null; guardar(); pintar(); } },
   async mov(d) {
-    const p = prop(d.id), co = d.k === 'cobros', s = saldos(p), falta = co ? s.porCobrar : s.porPagar;
-    if (falta <= 0) return toast('Ya está pagado por completo.');
-    const v = await dialogo(`<h1>${co ? 'Pago del cliente' : 'Pago a ' + esc(prov(p.emisor))}</h1><p class="nota">${esc(p.folio)} · ${esc(p.cliente.empresa)} · pendiente ${money(falta)}. Si fue un pago parcial, cambia el monto.</p><div class="g2">${campo('fecha', 'Fecha', hoy(), { type: 'date' })}${campo('monto', 'Monto', falta.toFixed(2), { x: 'inputmode="decimal"' })}${campo('ref', 'Referencia (opcional)', '', { w: 1 })}</div>`, { ok: 'Marcar como pagado', valida: v => { const m = parseNum(v.monto); return !v.fecha ? 'Elige la fecha.' : !(m > 0) ? 'Escribe el monto.' : cents(m) > cents(falta) ? 'El monto es mayor a lo pendiente: ' + money(falta) + '.' : ''; } });
-    if (!v) return; p[d.k].push({ id: uid(), fecha: v.fecha, monto: r2(parseNum(v.monto)), ref: v.ref.trim() }); guardar(); pintar();
+    const p = prop(d.id), co = d.k === 'cobros', s = saldos(p), m = d.m && p[d.k].find(x => x.id === d.m), falta = co ? s.porCobrar : s.porPagar, t = totales(p);
+    if (!m && falta <= 0) return toast('Ya está pagado por completo.');
+    const max = m ? Math.max(m.monto, r2((co ? t.total - s.cobrado : t.costo - s.pagado) + m.monto)) : falta;
+    const v = await dialogo(`<h1>${m ? 'Editar pago' : co ? 'Pago del cliente' : 'Pago a ' + esc(prov(p.emisor))}</h1><p class="nota">${esc(p.folio)} · ${esc(p.cliente.empresa)} · pendiente ${money(falta)}.${m ? '' : ' Si fue un pago parcial, cambia el monto.'}</p><div class="g2">${campo('fecha', 'Fecha', m?.fecha || hoy(), { type: 'date' })}${campo('monto', 'Monto', (m?.monto ?? falta).toFixed(2), { x: 'inputmode="decimal"' })}${campo('ref', 'Referencia (opcional)', m?.ref, { w: 1 })}</div>`, { ok: m ? 'Guardar' : 'Marcar como pagado', valida: v => { const n = parseNum(v.monto); return !v.fecha ? 'Elige la fecha.' : !(n > 0) ? 'Escribe el monto.' : cents(n) > cents(max) ? 'El monto es mayor a lo pendiente: ' + money(max) + '.' : ''; } });
+    if (!v) return; const o = { fecha: v.fecha, monto: r2(parseNum(v.monto)), ref: v.ref.trim() };
+    if (m) Object.assign(m, o); else p[d.k].push({ id: uid(), ...o }); guardar(); pintar();
   },
   async quitarMov(d) { if (await confirmar('¿Eliminar este pago?', 'El saldo pendiente vuelve a aumentar.', 'Eliminar', 'pri')) { const p = prop(d.id); p[d.k] = p[d.k].filter(m => m.id !== d.m); guardar(); pintar(); } },
   verCliente(d) { H.cliente = d.id; pintar(); },
