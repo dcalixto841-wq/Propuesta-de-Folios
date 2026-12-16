@@ -635,8 +635,10 @@ function dinero(doc, d, n, bold) { // "$" a la izquierda, importe a la derecha
   doc.text('$', c.x + 2, y, { baseline: 'middle' }); doc.text(num(n), c.x + c.width - 2, y, { align: 'right', baseline: 'middle' });
 }
 function pieContacto(doc, e, y) {
-  const t = [e.contactoNombre && 'Nombre de Contacto: ' + e.contactoNombre, e.contactoCargo && 'Cargo: ' + e.contactoCargo, e.contactoTel && 'Teléfono: ' + e.contactoTel, e.contactoCorreo && 'Correo: ' + e.contactoCorreo].filter(Boolean).join('   ');
-  doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(30, 30, 120); doc.text(t, W / 2, y, { align: 'center' });
+  const l = [[e.contactoNombre, e.contactoCargo].filter(Boolean).join(' · '), [e.contactoTel && 'Tel. ' + e.contactoTel, e.contactoCorreo].filter(Boolean).join(' · ')].filter(Boolean);
+  if (!l.length) return;
+  doc.setFontSize(8); doc.setTextColor(90); doc.setFont('helvetica', 'normal');
+  l[0] = 'Contacto: ' + l[0]; doc.text(l, W / 2, y, { align: 'center', lineHeightFactor: 1.4 });
 }
 function numerarPaginas(doc, folio) {
   const n = doc.getNumberOfPages(); if (n < 2) return;
@@ -723,13 +725,14 @@ function bloqueEmpresa(doc, e, y) {
   });
   return doc.lastAutoTable.finalY + 4;
 }
-function firmas(doc, e, nombres, y) {
-  if (y > 256) { doc.addPage(); y = 50; }
-  nombres.forEach((n, i) => {
-    const x = M + ANCHO * (i + .5) / 3; doc.setDrawColor(150); doc.setLineWidth(.3); doc.line(x - 20, y, x + 20, y);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...MARINO); doc.text(n, x, y + 4.5, { align: 'center' });
+function firmas(doc, e, puestos, y) { // puestos: [rótulo, nombre, cargo]
+  if (y > 252) { doc.addPage(); y = 50; }
+  puestos.forEach(([rot, nombre, cargo], i) => {
+    const x = M + ANCHO * (i + .5) / puestos.length; doc.setDrawColor(150); doc.setLineWidth(.3); doc.line(x - 24, y, x + 24, y);
+    doc.setFontSize(8.5); doc.setTextColor(...MARINO); doc.setFont('helvetica', 'bold'); doc.text(rot, x, y + 4.5, { align: 'center' });
+    doc.setFont('helvetica', 'normal'); if (nombre) doc.text([nombre, cargo].filter(Boolean).join(' · '), x, y + 8.5, { align: 'center' });
   });
-  pieContacto(doc, e, y + 12);
+  pieContacto(doc, e, y + 15);
 }
 function observaciones(doc, txt, y) {
   doc.autoTable({ startY: y, margin: { left: M, right: M, bottom: 18 }, theme: 'grid', styles: { ...baseT, valign: 'top', minCellHeight: 14 }, pageBreak: 'avoid', columnStyles: { 0: { cellWidth: 32 } }, body: [[et('OBSERVACIONES:'), txt || '']],
@@ -759,7 +762,7 @@ function pdfPago(p) {
     didDrawCell: d => { if (d.section !== 'body' || d.column.index !== 5) return; const l = p.lineas[d.row.index]; if (l) dinero(doc, d, cents(l.costo) * l.cantidad / 100); else if (d.row.index === n) dinero(doc, d, t.costo, true); }
   });
   y = observaciones(doc, s.obs, doc.lastAutoTable.finalY + 4);
-  firmas(doc, e, ['Solicitado', 'Autorizado', 'Recibió'], y + 18);
+  firmas(doc, e, [['Solicitado por', e.firmante, e.cargo], ['Autorizado por'], ['Recibió']], y + 17);
   numerarPaginas(doc, folioPago(p));
   return doc;
 }
@@ -790,7 +793,7 @@ function pdfFactura(p) {
     body: T.map((r, i) => [...(i ? [] : [{ content: 'OBSERVACIONES: ' + (s.obs || ''), rowSpan: 3, styles: { valign: 'top', textColor: MARINO } }]), { content: r[0], styles: { halign: 'right', fontStyle: 'bold', textColor: MARINO } }, '']),
     didDrawCell: d => { if (d.column.index === 2) dinero(doc, d, T[d.row.index][1], true); }
   });
-  firmas(doc, e, [e.firmante, 'Solicitado por:', 'Aprobado por:'], doc.lastAutoTable.finalY + 20);
+  firmas(doc, e, [['Solicitado por', e.firmante, e.cargo], ['Aprobado por']], doc.lastAutoTable.finalY + 20);
   numerarPaginas(doc, folioFactura(p));
   return doc;
 }
@@ -889,6 +892,14 @@ const recalc = () => { const b = B(), c = cli(b.clienteId); b.lineas.forEach(l =
 const ordenadas = () => [...S.propuestas].sort((a, b) => b.creado - a.creado);
 const ENT = { atrasada: 'Entrega atrasada', porEntregar: 'Por entregar', porVencer: 'Por vencer (7 días)', espera: 'Espera pago', entregada: 'Entregados y vigentes', vencida: 'Vencidos' };
 const ent = p => { const e = entregaDe(p); return `<span class="ent ${e.k}">${e.t}</span>`; };
+const prov = e => (e?.beneficiario || 'proveedor').replace(/\s+(de servicios|s\.?\s?a\.?\s?(p\.?\s?i\.?)?\b).*$/i, '');
+/* Estado de pago: pagado, parcial o pendiente */
+function pago(p, k) {
+  const s = saldos(p), hecho = k === 'cobros' ? s.cobrado : s.pagado, falta = k === 'cobros' ? s.porCobrar : s.porPagar;
+  return falta <= 0 ? { k: 'entregada', t: 'Pagado', ok: 1 } : hecho > 0 ? { k: 'porVencer', t: 'Parcial, faltan ' + money(falta) } : { k: 'espera', t: 'Pendiente' };
+}
+const pill = (p, k) => { const e = pago(p, k); return `<span class="ent ${e.k}">${e.ok ? '✓ ' : ''}${e.t}</span>`; };
+const btPago = (p, k, t) => p.estado !== 'aprobada' ? '—' : k === 'pagos' && !p.solPago ? '<span class="ent espera">Falta la solicitud</span>' : pago(p, k).ok ? pill(p, k) : `${pago(p, k).k === 'porVencer' ? pill(p, k) + '<br>' : ''}<button class="btn mini" data-act="mov" data-k="${k}" data-id="${esc(p.id)}">${t}</button>`;
 const docs = p => [p.solPago && 'Pago', p.solFactura && 'Factura'].filter(Boolean).join(' y ') || '—';
 function vPropuestas() {
   return `<div class="cab"><h1>Propuestas</h1><button class="btn ok" data-act="ir" data-v="nueva">Nueva propuesta</button></div>
@@ -897,7 +908,7 @@ function vPropuestas() {
 function listaProp() {
   const t = norm(F.q), L = ordenadas().filter(p => (!F.estado || p.estado === F.estado) && (!F.entrega || entregaDe(p).k === F.entrega) && (!t || norm([p.folio, p.cliente.empresa, p.cliente.solicitante, p.factura?.numero, ...p.lineas.map(l => l.nombre)].join(' ')).includes(t)));
   if (!L.length) return `<div class="caja vacio">${S.propuestas.length ? 'Ninguna propuesta coincide con el filtro.' : 'Aún no has generado propuestas.'}</div>`;
-  return `<div class="caja tab"><div class="tw"><table class="lista"><thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Estado</th><th>Solicitudes</th><th>Entrega de folios</th><th class="n">Total con IVA</th><th></th></tr></thead><tbody>${L.map(p => `<tr><td><b>${esc(folioRev(p))}</b></td><td>${fCorta(p.fecha)}</td><td class="nom">${esc(p.cliente.empresa)}</td><td>${est(p.estado)}</td><td>${docs(p)}</td><td>${ent(p)}</td><td class="n">${money(totales(p).total)}</td><td class="n"><button class="btn mini" data-act="abrir" data-id="${esc(p.id)}">Abrir</button></td></tr>`).join('')}</tbody></table></div></div>`;
+  return `<div class="caja tab"><div class="tw"><table class="lista hist"><thead><tr><th>Folio</th><th>Fecha</th><th>Cliente</th><th>Estado</th><th>Solicitudes</th><th>Pago del cliente</th><th>Pago a ${esc(prov(S.config))}</th><th>Entrega de folios</th><th class="n">Total con IVA</th><th></th></tr></thead><tbody>${L.map(p => `<tr><td><b>${esc(folioRev(p))}</b></td><td>${fCorta(p.fecha)}</td><td class="nom">${esc(p.cliente.empresa)}</td><td>${est(p.estado)}</td><td>${docs(p)}</td><td>${btPago(p, 'cobros', 'Ya pagó')}</td><td>${btPago(p, 'pagos', 'Ya se pagó')}</td><td>${ent(p)}</td><td class="n">${money(totales(p).total)}</td><td class="n"><button class="btn mini" data-act="abrir" data-id="${esc(p.id)}">Abrir</button></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 function movs(p, k) { return p[k].length ? `<table class="mov">${p[k].map(m => `<tr><td>${fCorta(m.fecha)}</td><td>${esc(m.ref)}</td><td class="n">${money(m.monto)}</td><td class="n"><button class="x" data-act="quitarMov" data-k="${k}" data-m="${esc(m.id)}" data-id="${esc(p.id)}" aria-label="Eliminar movimiento de ${money(m.monto)}">×</button></td></tr>`).join('')}</table>` : ''; }
 function vDetalle(p) {
@@ -911,8 +922,7 @@ function vDetalle(p) {
 <section class="caja paso ${p.solFactura ? 'si' : ''}"><h2>4. Solicitud de factura</h2><p class="nota">${p.solFactura ? `${esc(folioFactura(p))} · ${money(t.total)} con IVA` : `Para administración, con los mismos importes de la propuesta: ${money(t.total)} con IVA`}</p><div class="fila">${p.solFactura ? bt('pdfFactura', 'Descargar PDF', 'pri') + (p.factura ? '' : bt('solFactura', 'Editar') + bt('anularFactura', 'Anular', 'peli')) : `<button class="btn mini ok" data-act="solFactura" ${id} ${ap ? '' : 'disabled'}>Generar solicitud</button>`}</div>${p.solFactura ? `<div class="sub"><h3>Factura emitida por administración</h3><p class="nota">${p.factura ? `<b>${esc(p.factura.numero)}</b> · ${fCorta(p.factura.fecha)} · ${money(t.total)}` : 'Cuando te entreguen la factura, registra su número. Hasta entonces no cuenta como facturado.'}</p><div class="fila">${p.factura ? bt('factura', 'Editar') + bt('quitarFactura', 'Quitar', 'peli') : bt('factura', 'Registrar factura', 'ok')}</div></div>` : ''}</section>
 <section class="caja paso ${p.entrega ? 'si' : ''}"><h2>5. Entrega de folios</h2><p class="nota">${p.entrega ? `Entregados el ${fCorta(p.entrega.fecha)}. ${ent(p)}${p.entrega.nota ? '<br>' + esc(p.entrega.nota) : ''}` : !ap ? 'Se registra después de la aprobación.' : en.limite ? ent(p) : `El plazo de ${Number(p.emisor.diasEntrega) || 5} días hábiles empieza cuando el cliente termina de pagar.`}</p><div class="fila">${p.entrega ? bt('entrega', 'Editar') + bt('quitarEntrega', 'Quitar', 'peli') : `<button class="btn mini ok" data-act="entrega" ${id} ${ap ? '' : 'disabled'}>Registrar entrega</button>`}</div></section>
 </div><div class="pasos"><section class="caja tab"><div class="tw"><table class="lista"><thead><tr><th>Producto</th><th class="n">Precio</th><th class="n">Cant.</th><th class="n">Total</th></tr></thead><tbody>${renglones(p).map(r => `<tr><td>${esc(r.nombre)}</td><td class="n">${money(r.precio)}</td><td class="n">${r.cantidad.toLocaleString('en-US')}</td><td class="n">${money(r.total)}</td></tr>`).join('')}</tbody></table></div><div style="padding:10px 0 14px"><table class="tot"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr><tr><td>IVA (16%)</td><td class="n">${money(t.iva)}</td></tr><tr class="g"><td>Total</td><td class="n">${money(t.total)}</td></tr></table></div></section>
-<section class="caja"><h2>Pagos del cliente</h2><p class="nota">Recibido ${money(s.cobrado)}${ap ? ` · por cobrar ${money(s.porCobrar)}` : ''}</p>${movs(p, 'cobros')}<div class="fila" style="margin-top:10px"><button class="btn mini" data-act="mov" data-k="cobros" ${id} ${ap ? '' : 'disabled'}>Registrar pago del cliente</button></div></section>
-<section class="caja"><h2>Pagos a ${esc(p.emisor.beneficiario || 'proveedor')}</h2><p class="nota">Pagado ${money(s.pagado)}${ap ? ` · por pagar ${money(s.porPagar)}` : ''}</p>${movs(p, 'pagos')}<div class="fila" style="margin-top:10px"><button class="btn mini" data-act="mov" data-k="pagos" ${id} ${p.solPago ? '' : 'disabled'}>Registrar pago al proveedor</button></div></section></div></div>`;
+${[['cobros', 'Pago del cliente', 'El cliente ya pagó', s.cobrado, s.porCobrar, ap, 'Primero marca la propuesta como aprobada.'], ['pagos', 'Pago a ' + esc(prov(p.emisor)), 'Ya se pagó a ' + esc(prov(p.emisor)), s.pagado, s.porPagar, ap && p.solPago, 'Primero genera la solicitud de pago (paso 3).']].map(([k, ti, b, h, f, si, por]) => `<section class="caja paso ${si && pago(p, k).ok ? 'si' : ''}"><div class="fila" style="justify-content:space-between;margin:0"><h2>${ti}</h2>${si ? pill(p, k) : ''}</div><p class="nota">${si ? `Pagado ${money(h)} · pendiente ${money(f)}` : por}</p>${movs(p, k)}${si && pago(p, k).ok ? '' : `<div class="fila"><button class="btn mini ok" data-act="mov" data-k="${k}" ${id} ${si ? '' : 'disabled'}>${b}</button></div>`}</section>`).join('')}</div></div>`;
 }
 const COLS = [['propuesto', 'Propuesto'], ['aprobado', 'Aprobado'], ['solFactura', 'Factura solicitada'], ['facturado', 'Facturado'], ['cobrado', 'Pagado por cliente'], ['porCobrar', 'Por cobrar'], ['solicitado', 'Solicitado a pago'], ['pagado', 'Pagado a proveedor'], ['porPagar', 'Por pagar']];
 const enPeriodo = () => ordenadas().filter(p => (!H.desde || p.fecha >= H.desde) && (!H.hasta || p.fecha <= H.hasta));
@@ -1027,7 +1037,7 @@ const A = {
   async mov(d) {
     const p = prop(d.id), co = d.k === 'cobros', s = saldos(p), falta = co ? s.porCobrar : s.porPagar;
     if (falta <= 0) return toast('Ya está pagado por completo.');
-    const v = await dialogo(`<h1>${co ? 'Pago del cliente' : 'Pago al proveedor'}</h1><p class="nota">Pendiente: ${money(falta)}</p><div class="g2">${campo('fecha', 'Fecha', hoy(), { type: 'date' })}${campo('monto', 'Monto', falta.toFixed(2), { x: 'inputmode="decimal"' })}${campo('ref', 'Referencia (opcional)', '', { w: 1 })}</div>`, { ok: 'Registrar', valida: v => { const m = parseNum(v.monto); return !v.fecha ? 'Elige la fecha.' : !(m > 0) ? 'Escribe el monto.' : cents(m) > cents(falta) ? 'El monto es mayor a lo pendiente: ' + money(falta) + '.' : ''; } });
+    const v = await dialogo(`<h1>${co ? 'Pago del cliente' : 'Pago a ' + esc(prov(p.emisor))}</h1><p class="nota">${esc(p.folio)} · ${esc(p.cliente.empresa)} · pendiente ${money(falta)}. Si fue un pago parcial, cambia el monto.</p><div class="g2">${campo('fecha', 'Fecha', hoy(), { type: 'date' })}${campo('monto', 'Monto', falta.toFixed(2), { x: 'inputmode="decimal"' })}${campo('ref', 'Referencia (opcional)', '', { w: 1 })}</div>`, { ok: 'Marcar como pagado', valida: v => { const m = parseNum(v.monto); return !v.fecha ? 'Elige la fecha.' : !(m > 0) ? 'Escribe el monto.' : cents(m) > cents(falta) ? 'El monto es mayor a lo pendiente: ' + money(falta) + '.' : ''; } });
     if (!v) return; p[d.k].push({ id: uid(), fecha: v.fecha, monto: r2(parseNum(v.monto)), ref: v.ref.trim() }); guardar(); pintar();
   },
   async quitarMov(d) { if (await confirmar('¿Eliminar este pago?', 'El saldo pendiente vuelve a aumentar.', 'Eliminar', 'pri')) { const p = prop(d.id); p[d.k] = p[d.k].filter(m => m.id !== d.m); guardar(); pintar(); } },
